@@ -1,0 +1,66 @@
+== Spheroid texture mapping ==
+This feature adds the spheroid map type, the technically correct map projection for putting a rectangular map in geodetic latitude onto a spheroid. This geodetic latitude is the most common definition of latitude, and almost always the one used in high-precision applications.
+
+It also exposes the rectangular-to-geographic conversion routines xyz2lla and lla2xyz, and adds new names for the first three vector components. This might seem to break the convention of "POV-SDL when you can, and C++ when you have to", except that these routines were needed internally for the spheroid mapping. This function could have been written in POV-script, but then it would be two implementations of the same algorithm, which could get out of sync. It's not adding these functions, just exposing them. In the process it is following the "one authoritative source" convention instead.
+
+=== xyz2lla ===
+This function is given a rectangular vector and a flattening factor, and returns the geographic coordinates
+
+*xyz - rectangular vector relative to the center of the spheroid. The XY plane is the equatorial plane, the Z axis is the axis of rotation, and the +X half of the XZ plane is the prime meridian. The distance unit for all input and output parameters is the equatorial radius.
+*f - flatness, calculated as 1-(R<sub>p</sub>/R<sub>e</sub>) where R<sub>e</sub> is the equatorial radius and R<sub>p</sub> is the polar radius. This routine has only been tested for positive flatness (oblate spheroid). It is believed that zero flatness will work fine, but negative flatness (prolate spheroid) has not been tested.
+*Return - a vector with latitude in radians, longitude in radians, and altitude above the spheroid surface
+
+=== lla2xyz ===
+This is the inverse function, and calculates the rectangular coordinates when given the geographic coordinates.
+
+*lla - geographic coordinates
+*f - flatness
+*Return - a rectangular vector as above
+
+=== .lat, .lon, .alt ===
+Because it is easy, and because latitude and longitude both start with 'l', we add alternate names for the first three components of a vector. The component .lat is exactly equal to the .x component, while .y and .lon, and .z and .alt, are also corresponding pairs. Setting .x will change .lat and vice versa, and so on for all corresponding pairs.
+
+ #declare FolsomXYZ=< -1288488.9373, -4720620.9617,  4079778.3407>;
+ #declare Re=6378137.0;
+ #declare Rp=6356752.31425;
+ #declare NXYZ=FolsomXYZ/Re;
+ #declare LLA=xyz2lla(NXYZ,1-(Rp/Re));
+ #debug concat("Lat: ",str(        LLA.lat ,0,12),"\n")
+ #debug concat("deg: ",str(degrees(LLA.lat),0,12),"\n")
+ #debug concat("Lon: ",str(        LLA.lon ,0,12),"\n")
+ #debug concat("deg: ",str(degrees(LLA.lon),0,12),"\n")
+ #debug concat("Alt: ",str(LLA.alt*Re,0,12),"\n")
+ //Output
+ //Lat: 0.698286841154
+ //deg: 40.008888887669
+ //Lon: -1.837254774061
+ //deg: -105.266944443971
+ //Alt: 1612.599931540591
+
+ sphere {
+   0,1
+   scale <1,0.5,1>
+   pigment {
+     image_map {
+       png "EarthMap.png"
+       map_type spheroid
+       flatness 0.5
+     }
+   }
+ }
+
+Notice that the spheroid projection is designed to work with a spheroid of equatorial radius 1. If you use a map with significant flatness and the wrong radius, it is possible to see the center region of the spheroid where even points infinitesimally far from the equator have nonzero latitude. In those cases, make sure to scale the pigment also (unless you really want to see the center)
+
+ sphere {
+   0,0.5
+   scale <1,0.7,1>
+   pigment {
+     image_map {
+       png "EarthMap.png"
+       map_type spheroid
+       flatness 0.3
+     }
+     scale 0.5
+   }
+ }
+
