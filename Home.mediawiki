@@ -1,1 +1,2 @@
 *[[Spheroid]] map type
+*[[Spice]] Solar System Geometry
