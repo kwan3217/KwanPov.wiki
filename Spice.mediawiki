@@ -1,0 +1,285 @@
+I have added a feature to my version of Megapov which allows access to a limited subset of JPL Spice directly from the Povray scene description language. Here is the sad part: It was written for Project Blinn, but Project Blinn was (may have been) lost in the Great Hard Drive Crash of 2012. So, I am going to use it on the MSL movie I am (still) working on.
+
+== #furnsh ==
+
+Yes, the spelling is different -- blame the six-character limit in fortran.
+
+This furnishes a kernel, see furnsh_c for details.  In particular, the POV part searches the POV path for the kernel, then changes the current working directory to that of the kernel and furnishes it from there. This way any relative paths in the kernel are relative to where the kernel is. The argument to #furnsh is a POV string expression, so it may be calculated in POV script. This is exactly like the argument for an #include directive.
+
+This fully supports any kind of kernel, including particularly metakernels, for which the path stuff above is intended.
+
+The POV part calls kinfo_c() to check if the given kernel is already loaded, and if it is, furnsh_c() is not called. This is a limited form of persistence to handle the case of the animation loop calling #furnsh thousands of times in the same process.
+
+The main POV support for this is added to tokenize.cpp in function Furnish();
+
+ #furnsh "generic.tm" //load generic kernels like lsk, de4xx, etc.
+ #furnsh "msl.tm" //load kernels directly related to MSL mission
+
+== gdpool() ==
+
+The gdpool() function takes a string and a number, and calls gdpool_c() to look up the kernel constant with the given name and return the given element. An optional third argument is used to determine whether the constant was found.
+
+The kernel constant pool is a map of strings to arrays of numbers (or strings, but that's a job for gcpool_c() which isn't supported yet). Some of these constants are native to Spice, while others come in incidentally with kernels, and some kernels are loaded specifically for their constants. Examples of constants are planet sizes and masses.
+
+Because I haven't figured out how to create an array with a function, gdpool() takes the name of the function and the index in the constant array to get.
+
+ #furnsh "pck00010.tpc" //planetary constants kernel
+ #declare found=0;
+ #declare MarsR=gdpool("BODY499_RADII",0,found);
+ 
+ #if(!found)
+  #declare MarsR=..some backup value...
+ #end
+
+== str2et() ==
+
+This takes a string in any format that Spice understands and calculates the ephemeris time coordinate (Teph, roughly TDB) which is the number of seconds since the J2000 epoch. Teph ticks at the same average rate as clocks on the surface of the Earth, but doesn't include any of the relativity effects of being on the surface of the Earth. TDT is ephemeris time as measured from the surface of the earth, and TAI is an atomic clock model of this with a fixed offset. TDB is different from TDT by never more than a few milliseconds.
+
+If the input time string is in UTC, a leap-second kernel is required.
+
+ #declare ET=str2et("2012-07-24 12:34:56UTC");
+
+== etcal() ==
+
+This takes an ET time and converts it to a human-readable calendar-form string. This will use the Gregorian calendar, but the Teph time scale, so it will display 0.0 as 2000-Jan-01 12:00:00.000 exactly.
+
+ #declare cal=etcal(ET);
+
+== timout() ==
+
+This takes an ET time and converts it to a human-readable calendar-form string. This one is more flexible than etcal(), as it will allow printout in any time scale and any calendar fields in any order. See [http://naif.jpl.nasa.gov/pub/naif/toolkit_docs/IDL/cspice/timout_c.html here] for documentation of the pictur variable.
+
+Arguments are:
+
+* et - time in normal Spice ephemeris time format, a povray number
+* pictur - Picture variable as defined in the main Spice documentation
+
+Note that length and output are not needed, due to povray syntax. Internally space for 255 characters is allocated.
+
+ #declare cal=timout(ET,"Wkd Mon DD HR:MN:SC (PDT) ::UTC-7");
+
+== sce2c() ==
+
+Given a spacecraft number and an ephemeris time, get the count of sclk ticks on that time. You need a sclk kernel for the appropriate spacecraft to do this.
+
+ #furnsh "msl.tm" //metakernel pulls in the right sclk kernel
+ #declare ET=str2et("2012-07-24 12:34:56UTC");
+ #declare sclk=sce2c(-76,ET);
+
+== spkezr() ==
+
+This is the heart of the matter -- the reason we use Spice. This function calculates the position and velocity of something, relative to something else, in a certain reference frame. As long as all the appropriate kernels are loaded, Spice automatically handles all the vagaries of coordinate transformation, including transforming between rotating frames, including properly handling velocity in that case.
+
+Arguments are:
+
+*Target - Target name or number, but must be a string
+*ET - ''T''<sub>eph</sub> in seconds since J2000 epoch, at observer location if doing light-time stuff
+*Ref - Reference frame to report the vector in
+*Abcor - aberration correction to apply
+*Obs - Observer name or number, but must be a string
+*Vel - Optional. If a pre-declared vector variable, vector is changed to velocity part of state vector
+
+This returns a vector representing the position vector of the target relative to the observer (observer is at origin, axes are parallel to Ref axes). No correction for left-right handeness is done -- the x component of the result is the x component of the position as reported by Spice, likewise y and z. Same note for velocity. Notice that Spice is implicitly right-handed. This is defined by the kernels, but all known kernels are right-handed. Distance unit is km, speed unit is km/s
+
+ #furnsh "generic.tm" //load generic kernels like lsk, de4xx, etc.
+ #furnsh "msl.tm" //metakernel pulls in the right sclk kernel
+ #declare ET=str2et("2012-07-24 12:34:56UTC");
+ #declare vel=<0,0,0>;
+ #declare pos=spkezr("MSL",ET,"J2000","LT+S","399",vel);
+
+== pxform() ==
+
+Here is the other reason we use Spice -- orientation. This function calculates the quaternion needed to transform a position vector in one frame to a position vector in a different frame. This ignores the origins of the frames, even in cases where the frames have origins, so the assumed origin is the same for both to and from frames.
+
+Arguments are:
+
+*From - name or number of the 'from' frame, but must be a string
+*To - name or number of the 'to' frame, but again must be a string
+*ET - Teph in seconds since J2000 epoch
+
+pxform_c() returns a matrix, but there is no native type in POV to handle a matrix, and I still haven't figured out how to do arrays, so the POV code uses Spice m2q_c() to change the matrix into a quaternion, and returns that quaternion as a 4-component vector -- the vector imaginary part is stored in the return .x, .y, and .z components, and this works like you think it does. The scalar real part is stored in .t
+
+ #furnsh "generic.tm" //load generic kernels like lsk, de4xx, etc.
+ #furnsh "msl.tm" //metakernel pulls in the right sclk kernel
+ #declare ET=str2et("2012-08-06 05:10:00UTC");
+ #declare q=pxform("MSL_ROVER","J2000",ET);
+
+For pxform() only, if any error happens, this is presumed to be a failure to find orientation data for this time and these frames. In this case, the returned quaternion will have all components zero. This is how you check whether a call to pxform worked. The good news is that this means that if there is a gap in the kernels and no orientation for a given time, then the script can react to this and do the right thing, like not have the body at all in the scene. The bad news is that if not enough or the wrong kernels are loaded, then you won't get the usual error message helping you diagnose which kernels are missing.
+
+== ckgpav() ==
+
+This is a more limited, more low-level routine much like pxform(), except that it works specifically with C kernels, and in sclk time instead of ephemeris time. The only reason to use ckgpav() instead of pxform() is that ckgpav() includes an angular velocity parameter.
+
+Arguments are:
+
+*Instrument number - integer number of frame. The frame in question must be a CK frame with an associated spacecraft clock, and kernels for both must be furnished.
+*SclkDP - spacecraft clock tick count in DP format, the same form returned by sce2c().
+*tol - Tolerance in SCLK ticks
+*Ref - name or number of reference frame, but must be a string
+*av - optional parameter. If set to a vector variable, the vector will have its value reassigned to the angular velocity. From the NAIF ckgpav_c documentation:
+:''This is the axis about which the reference frame tied to the instrument is rotating in the right-handed sense at time `clkout'. The magnitude of `av' is the magnitude of the instantaneous velocity of the rotation, in radians per second. The components of `av' are given relative to the reference frame specified by the input argument `ref'.''
+
+We also have ckgp(), which is exactly the same as ckgpav(), except for no angular velocity parameter.
+
+ckgpav_c() returns a matrix, but there is no native type in POV to handle a matrix, and I still haven't figured out how to do arrays, so the POV code uses Spice m2q_c() to change the matrix into a quaternion, and returns that quaternion as a 4-component vector -- the vector imaginary part is stored in the return .x, .y, and .z components, and this works like you think it does. The scalar real part is stored in .t
+
+Prefer pxform() to this function. If you choose to use it, you will need to take the conjugate of the returned quaternion to use it in QuatTrans to transform a model of something in the instrument frame to the reference frame.
+
+
+ #furnsh "generic.tm" //load generic kernels like lsk, de4xx, etc.
+ #furnsh "msl.tm" //metakernel pulls in the right sclk kernel
+ #declare ET=str2et("2012-08-06 05:10:00UTC");
+ #declare SCLK=sce2c(-76,ET);
+ #declare Qckgp=ckgp(-76000,sclk,0,"J2000");
+ #declare Qckgpav=ckgpav(-76000,sclk,0,"J2000"); //These two will be the same
+ #declare Av=<0,0,0>;
+ #declare Qckgpav=ckgpav(-76000,sclk,0,"J2000",av); //This will return the same quaternion, plus angular velocity
+ #declare Qpx=pxform("MSL_ROVER","J2000",ET); //This will be the conjugate of the above quaternion
+
+=== ckcov() and ckgetcov() ===
+
+These two functions work together to get the available coverage windows in a Spice CK kernel. Especially useful for those type 1 kernels that only have pointing at discrete instances, to find the instances.
+
+Notes:
+
+There is one global coverage window structure available to the script. The function ckcov() may be called any number of times, but only the last call will be retained. No memory is leaked by calling ckcov() repeatedly in a frame or animation loop.
+
+ #furnsh "generic/generic.tm" //load generic kernels like lsk, de4xx, etc.
+ #furnsh "MSL/msl_rec.tm" //metakernel pulls in the right sclk kernel
+ #declare Ncov=ckcov("MSL/ck/msl_cruise_recon_raweng_v1.bc",-76000,"INTERVAL",0,"TDB",1000);
+ #debug concat("Number of intervals: ",str(Ncov,0,0),"\n")
+ #declare I=0;
+ #while(I<Ncov)
+   #declare etcov0=ckgetcov(I,0);
+   #declare etcov1=ckgetcov(I,1);
+   #debug concat("Interval ",str(I,0,0),": ")
+   #debug concat("start - ",etcal(etcov0))
+   #debug concat(" end - ",etcal(etcov1),"\n")
+   #declare I=I+1;
+ #end
+
+==== ckcov() ====
+
+Arguments: 
+
+* ck - string name of C kernel to check
+* idcode - integer code of object to check
+* level - string, either "SEGMENT" or "INTERVAL" indicating required coverage level
+* tol - tolerance in ticks
+* timsys - String indicating time system to use, either "SCLK" or "TDB"
+* cover_len - anticipated size of coverage in windows. Must be greater or equal to actual number of windows found
+
+Returns:
+
+Actual number of coverage windows
+
+==== ckgetcov() ====
+
+This one is not an exact 1:1 correspondence to a routine in the Spice library. Presuming that a coverage window has already been established, this routine gets an element of it.
+
+Arguments:
+* index - index of the window to use, 0 based, must be less than the return value for ckcov()
+* terminus - either 0 for beginning of a window or 1 for end
+
+Returns:
+
+Beginning or end of the specified window
+
+== SpiceQuat.inc ==
+[[Image:XKCD0927.png|frame|center|Ha! Quaternions come with 16 conventions built-in!]]
+	
+Really. Does the scalar part come first or last? Is the scalar the negative or positive cosine? Do you conjugate first or last? (Good-night everybody!) Is the direct transformation reference-to-body or vice-versa? Each permutation is possible, and I am sure that each permutation has been used.
+
+Quaternions as used in Megapov+Spice follow these conventions:
+
+*All components are named. The vector part goes in components labeled .x, .y, and .z, while the scalar part goes into .t (Now there are three competing standards). When typing a quaternion constant in vector form, the first three components are the vector part .x, .y, and .z and the fourth component is the scalar part .t, so <1,2,3,4> represents a quaternion with a vector part <1,2,3> and a scalar part 4.
+*Consider an orientation expressed in axis-angle form, where the ''to'' frames is treated as an object, initially parallel to the ''from'' frame, then physically rotated by a right-handed rotation around a particular unit-vector $\hat v$ by a particular angle $a$. As it happens, since this vector is on the rotation axis, its components are the same in both frames and it doesn't matter which frame the axis is specified in. It is an eigenvector. In Megapov+Spice, that orientation is expressed as a quaternion $<v_x\sin(a/2),v_y\sin(a/2),v_z\sin(a/2),\cos(a/2)>$.
+*To transform a vector, first make that vector a quaternion by appending a zero scalar to it, so to transform vector v, the corresponding quaternion is <v.x,v.y,v.z,0>. Now the quaternion transformation formula is $\vec{v}_{to}=\q{q}\vec{v}_{from}\q{q}'$, where $\q{q}'$ represents the [[Quaternion#Quaternion conjugate|quaternion conjugate]].
+*Quaternions created by pxform are used to transform a vector in the "from" frame into a vector in the "to" frame, and it is up to the user to decide which is which, and put them in the right order in a call to pxform. The formula in part 3 does not care which is which.
+
+Quaternions are not naturally supported in Megapov, so we write some macros to add the support: We write macros when we can, and C++ code when we have to.
+
+First, quaternion multiplication. The stone bridge equations $\q{i}^2=\q{j}^2=\q{k}^2=\q{i}\q{j}\q{k}=-1$, with the implied anti-comutativity of multiplying basis vectors, is one true constant across all quaternion implementations, the one thing that makes a quaternion a quaternion. We use the formula mentioned on Wikipedia to do the operation with vector cross and dot products, rather than the error-prone 16 multiplications and 12 adds where Jeppesen's law of Signs is sure to bite you.
+
+ #macro QuatMult(Q1,Q2)
+   #local v1=<Q1.x,Q1.y,Q1.z>;
+   #local r1=Q1.t;
+   #local v2=<Q2.x,Q2.y,Q2.z>;
+   #local r2=Q2.t;
+   #local r=r1*r2-vdot(v1,v2);
+   #local vv=r1*v2+r2*v1+vcross(v1,v2);
+   (<vv.x,vv.y,vv.z,r>)
+ #end
+
+Now we build quaternion rotation on top of it:
+
+ #macro QuatVectRotate(Q,V)
+   #local Q1=QuatMult(Q,<V.x,V.y,V.z,0>);
+   #local Q2=QuatMult(Q1,<-Q.x,-Q.y,-Q.z,Q.t>);
+   (<Q2.x,Q2.y,Q2.z>)
+ #end
+
+For a complete example:
+
+ #furnsh "generic.tm" //load generic kernels like lsk, de4xx, etc.
+ #furnsh "msl.tm" //metakernel pulls in the right sclk kernel
+ #declare ET=str2et("2012-08-06 05:10:00UTC");
+ #declare Si=spkezr("SUN",ET,"J2000","LT+S","MSL",vel);
+ #declare q=pxform("MSL_ROVER","J2000",ET);
+ #declare Srel=QuatVectRotate(q,Si);
+
+=== Matrices ===
+
+Finally, we want to build a matrix<> as understood by POV. We will include the quaternion rotation, then a translation, so that we only need one matrix, because I have had bad experiences with using more than one matrix, or matrix and other kinds of transformation, for the same object. First, a word about homogeneous coordinates:
+
+Normally, in 3D space, you use a 3x3 matrix to represent any arbitrary affine transformation which maps the origin to the origin. You can scale, shear, rotate, or do any combination. But, you can't translate. The origin maps to the origin.
+
+But, there is a clever way around this. Use a 4D vector instead, and make the 4th coordinate 1. This opens up a 4x4 transformation matrix. By doing the right thing with the extra cells, we can translate as well as the other affine transformations. Further, the matrices even compose properly, so we can combine translates with arbitrary other transformations into a single matrix. Here's the math:
+
+$$\begin{bmatrix} v'_x \\
+  v'_y \\
+  v'_z \\
+  1\end{bmatrix}=\begin{bmatrix} c_{11} & c_{12} & c_{13} & T_x \\
+c_{21} & c_{22} & c_{23} & T_y \\
+c_{31} & c_{32} & c_{33} & T_z \\
+  0    &    0   &    0   & 1 \end{bmatrix}\begin{bmatrix} v_x \\
+  v_y \\
+  v_z \\
+  1\end{bmatrix}$$
+
+POV supports this, but it uses the transpose of that matrix, so you have to specify this:
+
+ matrix <c11,c21,c31,
+         c12,c22,c32,
+         c13,c23,c33,
+         Tx ,Ty ,Tz>
+
+We use the Spice formula, transposed, with the extra translation term, as follows:
+
+ #macro QuatTrans(Q,T)
+   #local q0=Q.t;
+   #local q1=Q.x;
+   #local q2=Q.y;
+   #local q3=Q.z;
+   matrix <1-2*(q2*q2+q3*q3),2*(q1*q2+q0*q3)  ,2*(q1*q3-q0*q2),
+           2*(q1*q2-q0*q3)  ,1-2*(q1*q1+q3*q3),2*(q2*q3+q0*q1),
+           2*(q1*q3+q0*q2)  ,2*(q2*q3-q0*q1)  ,1-2*(q1*q1+q2*q2),
+           T.x              ,T.y              ,T.z>
+ #end
+
+One final convention. Given a quaternion produced by pxform(), with the body frame as the from frame and the world frame as the to frame, you can rotate the body to its proper orientation in the world as follows:
+
+ #furnsh "generic.tm" //load generic kernels like lsk, de4xx, etc.
+ #furnsh "msl.tm" //metakernel pulls in the right sclk kernel
+ #declare ET=str2et("2012-08-06 05:10:00UTC");
+ #declare Q=pxform("MSL_ROVER","J2000",ET);
+ #declare R=<wherever in the world the spacecraft belongs>
+ 
+ #declare Spacecraft=union {...} //Definition of spacecraft using spacecraft body frame
+ object {
+   Spacecraft
+   QuatTrans(Q,R)
+ }
+
+== Error Handling ==
+Spice is exclusively called during the parse phase. In most cases, spice errors are reported via the normal Povray error method, and are immediately fatal to the parse. The spice error message is reported to the Povray error stream in this case. For pxform() only, if any error happens, this is presumed to be a failure to find orientation data for this time and these frames. In this case, the returned quaternion will have all components zero. Parsing will continue, and further spice calls will work normally (reset_c is called internally).
