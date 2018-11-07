@@ -26,7 +26,6 @@ Because I haven't figured out how to create an array with a function, gdpool() t
  #furnsh "pck00010.tpc" //planetary constants kernel
  #declare found=0;
  #declare MarsR=gdpool("BODY499_RADII",0,found);
- 
  #if(!found)
   #declare MarsR=..some backup value...
  #end
